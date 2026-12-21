@@ -696,7 +696,15 @@ def test_constrained_sr3_prox_functions(data_derivative_1d, regularizer):
     ("opt_cls", "opt_args"),
     (
         (SR3, {"trimming_fraction": 0.1}),
-        (ConstrainedSR3, {"constraint_lhs": [1], "constraint_rhs": [1]}),
+        (
+            ConstrainedSR3,
+            {
+                "constraint_lhs": [1],
+                "constraint_rhs": [1],
+                "inequality_constraints": True,
+                "regularizer": "l1",
+            },
+        ),
         (ConstrainedSR3, {"trimming_fraction": 0.1}),
         (TrappingSR3, {"_n_tgts": 1, "constraint_lhs": [1], "constraint_rhs": [1]}),
         (StableLinearSR3, {"constraint_lhs": [1], "constraint_rhs": [1]}),
@@ -1309,7 +1317,11 @@ def _scaled_constrained_problem(seed=0):
 
 @pytest.mark.parametrize(
     "opt_kwargs",
-    (dict(reg_weight_lam=0.0),),
+    (
+        dict(reg_weight_lam=0.0),
+        dict(reg_weight_lam=0.1, regularizer="l1", unbias=True),
+        dict(reg_weight_lam=0.1, regularizer="l0", unbias=True),
+    ),
 )
 def test_constrained_sr3_normalize_columns_keeps_constraints(opt_kwargs):
     x, y, coef_true, lhs, rhs = _scaled_constrained_problem()
@@ -1326,6 +1338,50 @@ def test_constrained_sr3_normalize_columns_keeps_constraints(opt_kwargs):
     np.testing.assert_allclose(opt.coef_, coef_true, atol=1e-2)
     # the user's constraint matrix is left untouched
     np.testing.assert_array_equal(opt.constraint_lhs, lhs)
+
+
+def test_constrained_sr3_unbias_removes_l1_bias():
+    x, y, coef_true, lhs, rhs = _scaled_constrained_problem()
+    kwargs = dict(
+        reg_weight_lam=0.5,
+        regularizer="l1",
+        constraint_lhs=lhs,
+        constraint_rhs=rhs,
+        equality_constraints=True,
+        max_iter=500,
+    )
+    biased = ConstrainedSR3(**kwargs).fit(x, y)
+    unbiased = ConstrainedSR3(unbias=True, **kwargs).fit(x, y)
+
+    assert not np.allclose(biased.coef_, coef_true, atol=1e-2)
+    np.testing.assert_array_equal(unbiased.coef_ != 0, coef_true != 0)
+    np.testing.assert_allclose(unbiased.coef_, coef_true, atol=1e-3)
+    np.testing.assert_allclose(lhs @ unbiased.coef_.flatten(), rhs, atol=1e-10)
+
+
+def test_constrained_sr3_unbias_restores_constraints_after_thresholding():
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal((500, 4))
+    # coef[0, 0] is below the threshold but takes part in coef[0, 0] + coef[0, 3] = d
+    coef_true = np.array([[1e-3, 2.0, 0.0, 1.0], [0.0, 0.0, -2.0, 0.0]])
+    y = x @ coef_true.T
+    lhs = np.zeros((1, 8))
+    lhs[0, 0] = 1
+    lhs[0, 3] = 1
+    rhs = np.array([1.0 + 1e-3])
+    kwargs = dict(
+        reg_weight_lam=0.05,
+        regularizer="l0",
+        constraint_lhs=lhs,
+        constraint_rhs=rhs,
+        equality_constraints=True,
+        max_iter=500,
+    )
+    thresholded = ConstrainedSR3(**kwargs).fit(x, y)
+    unbiased = ConstrainedSR3(unbias=True, **kwargs).fit(x, y)
+
+    assert not np.allclose(lhs @ thresholded.coef_.flatten(), rhs, atol=1e-8)
+    np.testing.assert_allclose(lhs @ unbiased.coef_.flatten(), rhs, atol=1e-10)
 
 
 @pytest.mark.parametrize("normalize_columns", (False, True))
